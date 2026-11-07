@@ -77,7 +77,8 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   // 5. daily guards
-  const guard = await chargeGuards(s.ipHash || ipHash(req));
+  const guardIp = s.ipHash || ipHash(req);
+  const guard = await chargeGuards(guardIp);
   if (!guard.ok) {
     console.warn(`personalisation-style: guard ${guard.reason} tripped for ${pid}`);
     return bad(
@@ -99,7 +100,8 @@ export default async function handler(req: Request): Promise<Response> {
   const res = await fetch(target, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [INTERNAL_HEADER]: internalKey() },
-    body: JSON.stringify({ pid, styleKey }),
+    // guardIp/guardDay let the background give back the daily-cap charge if Gemini is unavailable.
+    body: JSON.stringify({ pid, styleKey, guardIp, guardDay: guard.day }),
   });
   if (res.status !== 202 && !res.ok) {
     console.error(`personalisation-style: enqueue failed ${res.status}`);

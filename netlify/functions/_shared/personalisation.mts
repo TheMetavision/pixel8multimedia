@@ -124,17 +124,19 @@ export function stylesTried(s: Session): string[] {
   return [...new Set((s.renders || []).filter((r) => !r.error).map((r) => r.styleKey))];
 }
 
-// ── Daily guards (soft counters; a race can over-count by one, never under) ──
+// ── Daily guards (soft counters; a race can be off by one either way) ───────
 const today = () => new Date().toISOString().slice(0, 10);
+export const isGuardDay = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
-async function bump(key: string): Promise<number> {
+async function bump(key: string, by = 1): Promise<number> {
   const g = guards();
   const cur = ((await g.get(key, { type: 'json' })) as { n?: number } | null)?.n ?? 0;
-  await g.setJSON(key, { n: cur + 1 });
-  return cur + 1;
+  const next = Math.max(0, cur + by);
+  if (next !== cur) await g.setJSON(key, { n: next });
+  return next;
 }
 
-export type GuardResult = { ok: true } | { ok: false; reason: 'ip' | 'global' };
+export type GuardResult = { ok: true; day: string } | { ok: false; reason: 'ip' | 'global' };
 
 /** Count one intended generation against the IP and global daily caps. */
 export async function chargeGuards(ip: string): Promise<GuardResult> {
@@ -143,7 +145,13 @@ export async function chargeGuards(ip: string): Promise<GuardResult> {
   if (global > LIMITS.callsPerDayGlobal) return { ok: false, reason: 'global' };
   const perIp = await bump(`ip/${ip}/${d}`);
   if (perIp > LIMITS.callsPerIpPerDay) return { ok: false, reason: 'ip' };
-  return { ok: true };
+  return { ok: true, day: d };
+}
+
+/** Give back one generation charged by chargeGuards on `day` (the day it was charged, not today). */
+export async function refundGuards(ip: string, day: string): Promise<void> {
+  await bump(`global/${day}`, -1);
+  await bump(`ip/${ip}/${day}`, -1);
 }
 
 /** Internal calls (foreground → background) carry this header. */

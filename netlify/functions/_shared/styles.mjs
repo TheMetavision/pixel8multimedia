@@ -169,6 +169,15 @@ export class StyleError extends Error {
   get isRetryable() {
     return this.status === 429 || (this.status >= 500 && this.status < 600) || this.finishReason === 'IMAGE_OTHER';
   }
+  /**
+   * True when Gemini itself is out of reach, not the photo: auth (401/403),
+   * billing (402), quota (429) or a server fault (5xx). styleImage has already
+   * retried 429/5xx once by the time this is thrown; 401/402/403 are never retried.
+   */
+  get isUpstreamUnavailable() {
+    const s = Number(this.status);
+    return s === 401 || s === 402 || s === 403 || s === 429 || (s >= 500 && s < 600);
+  }
   describe() {
     return [
       this.message,

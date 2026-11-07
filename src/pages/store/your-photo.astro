@@ -504,7 +504,12 @@ const seoDesc = `Upload a photo and see it redrawn in one of ${styles.length} Pi
           stopPolling();
           busy(false);
           phase = previews.size ? 'ready' : 'failed';
-          message(s.failMessage || "Styling didn't work that time. Please try again.", 'error');
+          message(
+            s.failCode === 'unavailable'
+              ? 'Styling temporarily unavailable — please try again later'
+              : s.failMessage || "Styling didn't work that time. Please try again.",
+            'error',
+          );
           if (s.failCode === 'blocked') { pid = null; previews.clear(); show('empty'); phase = 'empty'; }
           else if (previews.size) { selectedStyle = previews.has(selectedStyle) ? selectedStyle : [...previews.keys()][0]; paintPills(); paintPreview(); }
           paintCart();
