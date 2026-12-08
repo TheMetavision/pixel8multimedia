@@ -12,7 +12,7 @@ import {
 } from '../netlify/functions/_shared/referral.mjs';
 import { marketingOk, optOutMetadata, consentFromOptOut, consentFromSession, marketingRefused } from '../netlify/functions/_shared/marketing-consent.mjs';
 import { customerPayload, addDeliveredCustomer, productTitleFor, deliveryFor } from '../netlify/functions/_shared/mailerlite-customer.mjs';
-import { startPostDelivery, EARLIER_CODE_QUERY } from '../netlify/functions/_shared/post-delivery.mjs';
+import { startPostDelivery, deliveredToBuyer, EARLIER_CODE_QUERY } from '../netlify/functions/_shared/post-delivery.mjs';
 import {
   rewardReferrer, rewardEmail, checkReferral, referralNote, normEmail, EARLIER_ORDER_QUERY,
   SELF_REFERRAL, REPEAT_CUSTOMER, LOOKUP_FAILED,
@@ -65,6 +65,8 @@ const order = (over = {}) => ({
   status: 'dispatched',
   trackingNumber: 'RM123',
   carrier: 'royal_mail',
+  // Delivered, on the carrier's word: the only thing that starts the sequence.
+  shipmentResult: { state: 'delivered', dispatchedAt: '2026-11-03T10:00:00Z', deliveredAt: '2026-11-04T10:00:00Z', parcels: [{ parcelRef: '1', labelId: 'L1', status: 'delivered' }] },
   lineItems: [
     { _key: 'a', productTitle: 'Hulk', format: 'Poster', size: 'Small', quantity: 1 },
     { _key: 'b', productTitle: 'Your Photo', format: 'Canvas', size: 'Large', personalisationId: 'pid', quantity: 1 },
@@ -81,6 +83,7 @@ const commission = (over = {}) => ({
   serviceTitle: 'Cartoonify Me',
   paidAt: '2026-10-20T12:00:00Z',
   deliveryType: 'print',
+  shipmentResult: { state: 'delivered', dispatchedAt: '2026-10-22T10:00:00Z', deliveredAt: '2026-10-23T10:00:00Z', parcels: [{ parcelRef: '1', labelId: 'L1', status: 'delivered' }] },
   ...over,
 });
 
@@ -334,35 +337,62 @@ test('post-delivery: never throws, even when Sanity does', async () => {
 
 const resendDeps = (resend) => ({ getResend: () => resend, log: quietLog });
 
-test('dispatch email (by hand and Sendcloud first scan) starts the sequence exactly once', async () => {
+test('dispatch email alone (by hand or Sendcloud first scan) never starts the sequence', async () => {
+  const notDelivered = { shipmentResult: undefined };
   const scanned = order({
     status: 'in-production', trackingNumber: '',
-    shipmentResult: { dispatchedAt: '2026-11-03T10:00:00Z', parcels: [{ parcelRef: '1', trackingNumber: 'T1', trackingUrl: 'https://t/1', carrier: 'inpost_gb', labelId: 'L1' }] },
+    shipmentResult: { state: 'in_transit', dispatchedAt: '2026-11-03T10:00:00Z', parcels: [{ parcelRef: '1', trackingNumber: 'T1', trackingUrl: 'https://t/1', carrier: 'inpost_gb', labelId: 'L1' }] },
   });
-  for (const o of [order(), scanned]) {
+  for (const o of [order(notDelivered), scanned]) {
     const sanity = fakeSanity([o]);
     const resend = fakeResend();
     const { d, added } = deps();
     const after = (kind, doc, ctx) => afterDispatchEmail(kind, doc, { ...ctx, postDelivery: (k, x, c) => startPostDelivery(k, x, c, d) });
     assert.equal((await sendDispatchEmail({ kind: 'order', id: o._id, sanity, ...resendDeps(resend), after })).sent, true);
-    assert.equal((await sendDispatchEmail({ kind: 'order', id: o._id, sanity, ...resendDeps(resend), after })).sent, false);
-    assert.equal(resend.sent.length, 1);
-    assert.equal(added.length, 1);
-    assert.match(sanity.store.get(o._id).referralCode, /^PIX-/);
+    assert.equal(resend.sent.length, 1, 'the dispatch email itself still goes');
+    assert.equal(added.length, 0, 'no MailerLite before delivery');
+    assert.equal(sanity.store.get(o._id).postDeliveryStartedAt, undefined);
+    assert.equal(sanity.store.get(o._id).referralCode, undefined);
   }
 });
 
-test('print + digital commission: download email first, then dispatch email: one start', async () => {
-  const c = commission({ deliveryType: 'both', status: 'shipped', carrier: 'dpd', trackingNumber: 'D1' });
-  const sanity = fakeSanity([c], { fetch: async (q) => (/serviceTitle/.test(q) ? { serviceTitle: 'Cartoonify Me' } : null) });
+test('P8-XLR5CIKB: Dispatched by hand, label created, never scanned -> no sequence', async () => {
+  const o = order({
+    status: 'dispatched', trackingNumber: 'H01XTA0005441060', carrier: 'evri',
+    shipmentResult: { state: 'label_created', dispatchedAt: null, deliveredAt: null, parcels: [{ parcelRef: '1', labelId: '755682703', status: 'pre_transit', trackingNumber: 'H01XTA0005441060' }] },
+  });
+  const sanity = fakeSanity([o]);
+  const { d, added } = deps();
+  const r = await startPostDelivery('order', o, { sanity, log: quietLog }, d);
+  assert.equal(r.skipped, 'not delivered yet');
+  assert.equal(added.length, 0);
+  assert.equal(sanity.store.get(o._id).postDeliveryStartedAt, undefined);
+});
+
+test('delivery is the carrier\'s word: state delivered or deliveredAt; never the hand-set status', () => {
+  assert.equal(deliveredToBuyer('order', order({ status: 'delivered', shipmentResult: undefined })), false);
+  assert.equal(deliveredToBuyer('order', order({ status: 'dispatched', shipmentResult: { state: 'in_transit' } })), false);
+  assert.equal(deliveredToBuyer('order', order({ shipmentResult: { state: 'delivered' } })), true);
+  assert.equal(deliveredToBuyer('order', order({ shipmentResult: { deliveredAt: '2026-11-04T10:00:00Z' } })), true);
+  assert.equal(deliveredToBuyer('commission', commission({ deliveryType: 'digital', shipmentResult: undefined, deliveredAt: '2026-11-04T10:00:00Z' })), true);
+  assert.equal(deliveredToBuyer('commission', commission({ deliveryType: 'digital', shipmentResult: undefined })), false);
+  assert.equal(deliveredToBuyer('commission', commission({ deliveryType: 'both', shipmentResult: undefined, deliveredAt: '2026-11-04T10:00:00Z' })), false, 'print + digital waits for the print');
+  assert.equal(deliveredToBuyer('commission', commission({ deliveryType: 'print', status: 'delivered', shipmentResult: undefined })), false);
+});
+
+test('print + digital commission: download email does not start it; the carrier delivering the print does, once', async () => {
+  const c = commission({ deliveryType: 'both', status: 'shipped', carrier: 'dpd', trackingNumber: 'D1', deliveredAt: '2026-10-21T10:00:00Z',
+    shipmentResult: { state: 'in_transit', dispatchedAt: '2026-10-22T10:00:00Z', parcels: [{ parcelRef: '1', labelId: 'L1', status: 'in_transit' }] } });
+  const sanity = fakeSanity([c]);
   const { d, added } = deps();
   // The download email's call (commission-delivery.mts).
+  assert.equal((await startPostDelivery('commission', c, { sanity, log: quietLog }, d)).skipped, 'not delivered yet');
+  assert.equal(added.length, 0);
+  // The tracking webhook records delivery, then calls it (shipping-events.mjs).
+  await sanity.patch(c._id).set({ 'shipmentResult.state': 'delivered', 'shipmentResult.deliveredAt': '2026-10-24T10:00:00Z' }).commit();
   await startPostDelivery('commission', c, { sanity, log: quietLog }, d);
-  const after = (kind, doc, ctx) => afterDispatchEmail(kind, doc, { ...ctx, postDelivery: (k, x, cc) => startPostDelivery(k, x, cc, d) });
-  const resend = fakeResend();
-  assert.equal((await sendDispatchEmail({ kind: 'commission', id: c._id, sanity, ...resendDeps(resend), after })).sent, true);
-  assert.equal(resend.sent.length, 1, 'the dispatch email itself still goes');
-  assert.equal(added.length, 1, 'but the sequence started only once');
+  await startPostDelivery('commission', c, { sanity, log: quietLog }, d);
+  assert.equal(added.length, 1, 'started once');
   assert.equal(added[0].doc.deliveryType, 'both');
 });
 
@@ -471,8 +501,8 @@ test('new customers only: unpaid commissions, drafts and anything refunded befor
   const docs = [
     paidCommission({ paidAt: undefined, status: 'pending' }),
     paidOrder({ _id: 'drafts.order.cs_live_old' }),
-    paidOrder({ _id: 'order.r', stripeSessionId: 'r', status: 'refunded', trackingNumber: undefined }),
-    paidCommission({ _id: 'commission.PX-REFUND01', stripeSessionId: 'cs_r', status: 'refunded' }),
+    paidOrder({ _id: 'order.r', stripeSessionId: 'r', status: 'refunded', trackingNumber: undefined, shipmentResult: undefined }),
+    paidCommission({ _id: 'commission.PX-REFUND01', stripeSessionId: 'cs_r', status: 'refunded', shipmentResult: undefined }),
   ];
   assert.equal((await runPix({ buyerEmail: 'hello@themetavision.co.uk', docs })).r.rewarded, true);
   const shippedThenRefunded = await runPix({ buyerEmail: 'hello@themetavision.co.uk', docs: [paidOrder({ status: 'refunded', trackingNumber: 'RM1' })] });

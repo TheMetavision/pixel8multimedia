@@ -32,6 +32,7 @@ import { sendDispatchEmail } from './dispatch-email.mjs';
 import { readDecideWrite } from './server-patch.mjs';
 import { orderRefFor } from './order-ref.mjs';
 import { sendEmail, parcelAlertEmail, returnReadyEmail, returnAlertEmail } from './shipping-emails.mjs';
+import { startPostDelivery } from './post-delivery.mjs';
 
 const EVENT_CAP = 30;
 
@@ -136,7 +137,7 @@ export function parcelEventPatch(doc, event, { now = Date.now() } = {}) {
 }
 
 export async function applyParcelEvent(event, deps) {
-  const { sanity, getResend, now = () => Date.now(), log = console, sendDispatch = sendDispatchEmail } = deps;
+  const { sanity, getResend, now = () => Date.now(), log = console, sendDispatch = sendDispatchEmail, postDelivery = startPostDelivery } = deps;
   const found = await findShipmentDoc(sanity, event.orderRef);
   if (!found) {
     log.warn(`shipping-event: no order or commission ${event.orderRef} — ignored`);
@@ -166,6 +167,19 @@ export async function applyParcelEvent(event, deps) {
   if (effects.dispatched && !alreadySent) {
     emailed = await sendDispatch({ kind: found.kind, id: found.id, sanity, getResend, log });
   }
+  /* Delivered: the post-delivery sequence (referral code + MailerLite
+     "P8 - Customers") starts here, on the carrier's word, not on the
+     dispatch email. Its own claim makes it once only; it never throws. The
+     document is re-read inside, so the delivered stamp just written counts. */
+  if (effects.delivered) {
+    const { shipmentResult, ...known } = doc;
+    if (found.kind === 'commission') {
+      const t = await sanity.fetch('*[_id == $id][0]{ "serviceTitle": service->title }', { id: found.id }).catch(() => null);
+      known.serviceTitle = t?.serviceTitle;
+    }
+    await postDelivery(found.kind, known, { sanity, log });
+  }
+
   log.log(`shipping-event: ${ref} parcel ${event.parcelRef} ${event.statusCode} ${effects.kind}`
     + `${effects.duplicate ? ' (repeat)' : ''}${effects.firstScan ? ' first scan' : ''}${effects.delivered ? ' all delivered' : ''}`
     + `${emailed ? ` dispatch email: ${emailed.reason}` : ''}`);

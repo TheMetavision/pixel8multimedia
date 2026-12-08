@@ -52,10 +52,15 @@ emails go regardless once the webhook points at the router.
 
 ## Post-delivery sequence (referral + MailerLite)
 
-Branch `feat/post-delivery-sequence`, mirrors Comic Strip Canvas. At the
-first email telling the customer their order reached them (dispatch email for
-shop / Your Photo / print commissions, download email for digital ones;
-print + digital: whichever is first) `_shared/post-delivery.mjs` claims
+Branch `feat/post-delivery-sequence`, mirrors Comic Strip Canvas. Once the
+order has ACTUALLY reached the buyer -- the carrier's Delivered
+(`shipmentResult.state === 'delivered'` / `shipmentResult.deliveredAt`,
+written only by the tracking webhook, which calls it) for anything posted,
+the download email for digital-only commissions -- never on `status` (set by
+hand) or the dispatch email (fix/delivery-truth-from-carrier, after
+P8-XLR5CIKB got "Did it arrive safely?" for a parcel never scanned).
+Hand-shipped orders with no Sendcloud parcel never start it.
+`_shared/post-delivery.mjs` claims
 `postDeliveryStartedAt`, creates or reuses the buyer's PIX- code (Stripe,
 `_shared/referral.mjs`) and upserts them into MailerLite "P8 - Customers"
 (`MAILERLITE_CUSTOMERS_GROUP_ID` in site-config). Pixel8 writes only `name`

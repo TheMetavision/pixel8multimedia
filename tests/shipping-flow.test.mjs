@@ -310,6 +310,23 @@ test('first carrier scan: in transit, order Dispatched with tracking, dispatch e
   assert.equal(done.status, 'delivered');
 });
 
+test('post-delivery starts on the carrier\'s Delivered event, not on the first scan or its dispatch email', async () => {
+  const fetch = async (q, p) => (q.includes('orderNumber == $r') && p.r === REF ? ORDER_ID : null);
+  const sanity = fakeSanity([labelled()], { fetch });
+  const calls = [];
+  const deps = { sanity, ...resendDeps(fakeResend()), postDelivery: async (kind, doc) => { calls.push({ kind, doc }); } };
+  const ev = { kind: 'parcel', orderRef: REF, parcelRef: '1', parcelId: 1, status: 'En route', statusCode: 3, at: '2026-11-03T09:00:00Z' };
+  await applyParcelEvent(ev, deps);
+  await applyParcelEvent({ ...ev, statusCode: 62990, status: 'At sorting centre', at: '2026-11-03T18:00:00Z' }, deps);
+  assert.equal(calls.length, 0, 'in transit: not yet');
+  await applyParcelEvent({ ...ev, statusCode: 11, status: 'Delivered', at: '2026-11-04T12:00:00Z' }, deps);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kind, 'order');
+  assert.equal(calls[0].doc._id, ORDER_ID);
+  await applyParcelEvent({ ...ev, statusCode: 11, status: 'Delivered', at: '2026-11-04T12:00:00Z' }, deps);
+  assert.equal(calls.length, 1, 'a repeated Delivered event does not call it again');
+});
+
 test('an announcement failure is an alert to the team, not a dispatch email', async () => {
   const fetch = async () => ORDER_ID;
   const sanity = fakeSanity([labelled()], { fetch });

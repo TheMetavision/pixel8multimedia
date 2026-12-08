@@ -203,9 +203,9 @@ export async function deliverCommission(
   console.log(`Commission ${commissionId} (${commission.orderRef}) download email sent — ${downloads.length} link(s), ${artwork.length ? 'Blobs' : 'Sanity file'}`);
 
   // The post-delivery sequence (referral code + MailerLite). For a digital
-  // commission this email is the delivery; for print + digital it may come
-  // before or after the dispatch email, and whichever is first starts it
-  // (its own once-only claim). Never throws.
+  // commission this email is the delivery (deliveredAt, just stamped). For
+  // print + digital it does nothing: that waits for the carrier to deliver
+  // the print (post-delivery.mjs deliveredToBuyer). Never throws.
   await startPostDelivery('commission', commission, { sanity, log: console });
   return new Response('Delivered', { status: 200 });
 }
