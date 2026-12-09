@@ -12,6 +12,9 @@
  *     (PX- refs), so the query covers both types and reads a commission's
  *     orderRef as its orderNumber.
  *   - It returns the tally; the function turns it into a Response.
+ *   - refFor(order) names the order in subjects and logs (default: the
+ *     query's orderNumber), so each site can use its own reference style.
+ *     This file is identical on every brand site; keep it that way.
  *
  * WHY THIS EXISTS
  * ---------------
@@ -105,11 +108,12 @@ export function categoriseParcel(order, parcel) {
  * @param {object} deps.sanity          @sanity/client (fetch)
  * @param {Function} deps.sendTeamAlert ({ subject, lines, order }) => Promise; throws if not sent
  * @param {Function} deps.stamp         (orderId, parcelRef, iso) => Promise
+ * @param {Function} [deps.refFor]   order => the reference shown in subjects and logs
  * @param {Date}   [deps.now]
  * @param {object} [deps.log]
  * @returns {Promise<{ok: boolean, tally?: object, error?: string}>}
  */
-export async function runShippingSweep({ sanity, sendTeamAlert, stamp, now = new Date(), log = console }) {
+export async function runShippingSweep({ sanity, sendTeamAlert, stamp, now = new Date(), log = console, refFor = (o) => o.orderNumber }) {
   let orders;
   try {
     orders = await sanity.fetch(OPEN_ORDERS, { openStates: OPEN_STATES });
@@ -136,7 +140,7 @@ export async function runShippingSweep({ sanity, sendTeamAlert, stamp, now = new
         // Unmapped status. Not a problem, but worth adding to the classifier.
         tally.review += 1;
         log.log(
-          `shipping-sweep: ${order.orderNumber} parcel ${parcel.parcelRef} REVIEW ${result.reason}`
+          `shipping-sweep: ${refFor(order)} parcel ${parcel.parcelRef} REVIEW ${result.reason}`
         );
       }
 
@@ -155,7 +159,7 @@ export async function runShippingSweep({ sanity, sendTeamAlert, stamp, now = new
         alertedAt && lastEventAt ? new Date(lastEventAt) > alertedAt : false;
       if (alertedAt && !movedSince) continue;
 
-      const subject = `${order.orderNumber}: parcel ${parcel.parcelRef} has not moved`;
+      const subject = `${refFor(order)}: parcel ${parcel.parcelRef} has not moved`;
       const lines = [
         stall.reason,
         `State: ${result.category}${event?.status ? ` (${event.status})` : ''}`,
@@ -174,7 +178,7 @@ export async function runShippingSweep({ sanity, sendTeamAlert, stamp, now = new
         // Do not stamp stallAlertedAt if the alert did not go — otherwise the
         // stall is silently swallowed for good.
         log.error(
-          `shipping-sweep: ${order.orderNumber} parcel ${parcel.parcelRef} alert failed: ${err.message}`
+          `shipping-sweep: ${refFor(order)} parcel ${parcel.parcelRef} alert failed: ${err.message}`
         );
       }
     }
