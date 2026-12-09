@@ -43,6 +43,12 @@ emails go regardless once the webhook points at the router.
 - Alan owns `shipment.status` and `parcelPlan`; the server writes
   `shipmentResult` (and the email stamps) via `_shared/server-patch.mjs`,
   which patches an open draft too.
+- Tracking statuses are classified by `_shared/shipping-status.mjs` (status
+  NAME first, id only as a fallback; an unrecognised status is quiet), mapped
+  onto the stored kinds by `_shared/tracking-status.mjs`. Never add guessed
+  ids: 62990 was guessed as "Refused by recipient" and is "At sorting centre".
+- Stalls send no webhook: `shipping-sweep` (hourly, `_shared/shipping-sweep.mjs`)
+  alerts the team once per stall and stamps `parcels[].stallAlertedAt`.
 - Non-secret settings: `_shared/site-config.mjs` (`setting()`), env override.
   Write tokens: `sanityWriteToken()`; SANITY_TOKEN / SANITY_API_TOKEN are
   being retired in favour of SANITY_WRITE_TOKEN. Check the 4 KB function-env

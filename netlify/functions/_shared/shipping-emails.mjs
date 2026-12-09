@@ -13,6 +13,7 @@ import { carrierName } from './parcel-bands.mjs';
 import { setting } from './site-config.mjs';
 import { esc } from './dispatch-email.mjs';
 import { emailLogoImg } from './email-logo.mjs';
+import { alertSubject } from './shipping-status.mjs';
 
 export { esc };
 
@@ -105,20 +106,41 @@ export function shipmentProblemEmail(who, reason) {
   };
 }
 
-export function parcelAlertEmail(who, parcel, event, kind) {
+export function parcelAlertEmail(who, parcel, event, kind, verdict) {
   const what = kind === 'returned_to_sender' ? 'is being returned to sender' : 'has a delivery problem';
+  // The classifier's own wording when there is a verdict (shipping-status.mjs alertSubject).
+  const headline = verdict
+    ? alertSubject(who.ref, parcel?.parcelRef || event.parcelRef || '?', verdict)
+    : `${who.ref}: parcel ${parcel?.parcelRef || '?'} ${what}`;
   return {
     to: [teamAddress()],
-    subject: `${testTag(who.test)}⚠ ${who.ref}: parcel ${parcel?.parcelRef || ''} ${what}`,
+    subject: `${testTag(who.test)}⚠ ${headline}`,
     html: plainWrap(`
-      <h2 style="margin:0 0 8px">${esc(who.ref)}: parcel ${esc(parcel?.parcelRef || '?')} ${what}</h2>
+      <h2 style="margin:0 0 8px">${esc(headline)}</h2>
       ${table(`
         <tr><th align="left">Status</th><td>${esc(event.status || '')} (${esc(event.statusCode ?? '')})</td></tr>
+        ${verdict?.reason ? `<tr><th align="left">Why</th><td>${esc(verdict.reason)}</td></tr>` : ''}
         <tr><th align="left">Carrier says</th><td>${esc(event.carrierStatus || '—')}</td></tr>
         <tr><th align="left">Tracking</th><td>${event.trackingUrl ? `<a href="${esc(event.trackingUrl)}">${esc(event.trackingNumber || 'link')}</a>` : esc(event.trackingNumber || '—')}</td></tr>
         <tr><th align="left">Customer</th><td>${esc(who.name || '')} &lt;${esc(who.email || '')}&gt;</td></tr>
         <tr><th align="left">At</th><td>${esc(event.at || '')}</td></tr>`)}
       <p>Nothing has been sent to the customer about this.</p>
+      <p><a href="${esc(studioLink(who.id, who.type))}">Open it in the Studio</a></p>`),
+  };
+}
+
+/**
+ * shipping-sweep's stall alert: a parcel the carrier has gone quiet on. Same
+ * address, branded wrapper and sender as the webhook's parcel alert. `lines`
+ * are the sweep's own; `subject` likewise.
+ */
+export function stallAlertEmail(who, { subject, lines }) {
+  return {
+    to: [teamAddress()],
+    subject: `${testTag(who.test)}⚠ ${subject}`,
+    html: plainWrap(`
+      <h2 style="margin:0 0 8px">${esc(subject)}</h2>
+      ${(lines || []).map((l) => `<p style="margin:0 0 6px">${esc(l)}</p>`).join('')}
       <p><a href="${esc(studioLink(who.id, who.type))}">Open it in the Studio</a></p>`),
   };
 }

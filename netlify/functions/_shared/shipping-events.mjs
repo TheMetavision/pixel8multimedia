@@ -17,7 +17,9 @@
  *     email, ONCE (dispatch-email.mjs claims the document first);
  *   - every parcel delivered: shipmentResult.deliveredAt (returns count their
  *     14 days from it), state delivered; an order -> Delivered;
- *   - exception / returned to sender: the team is emailed.
+ *   - the team is emailed only when the classifier says a human should act
+ *     (shipping-status.mjs: a problem status, returned to sender, cancelled,
+ *     or the carrier's own problem text); transit noise never alerts.
  *
  * Return ("kind": "return", matched by returnRef): the return request's
  * events, In transit, and Ready to collect when it reaches Alan's collection
@@ -26,7 +28,7 @@
  * All writes go through server-patch.mjs (published + draft).
  */
 import { createHash } from 'node:crypto';
-import { classifyStatus, isCarrierScan } from './tracking-status.mjs';
+import { classifyEvent, isCarrierScan } from './tracking-status.mjs';
 import { mapCarrier } from './parcel-bands.mjs';
 import { sendDispatchEmail } from './dispatch-email.mjs';
 import { readDecideWrite } from './server-patch.mjs';
@@ -74,18 +76,19 @@ export async function findShipmentDoc(sanity, orderRef) {
 
 /** The decision for one event against one document. Pure, so the table is testable. */
 export function parcelEventPatch(doc, event, { now = Date.now() } = {}) {
-  const kind = classifyStatus(event.statusCode, event.status);
-  const rec = eventRecord(event, kind);
+  const verdict = classifyEvent(event);
+  const kind = verdict.kind; // null: delayed / information / unrecognised -- no status change
+  const rec = eventRecord(event, kind ?? verdict.category);
   const result = doc.shipmentResult || {};
   const events = Array.isArray(result.events) ? result.events : [];
-  const effects = { kind, duplicate: false, firstScan: false, alert: false, delivered: false, dispatched: Boolean(result.dispatchedAt), parcel: null };
+  const effects = { kind: kind ?? verdict.category, verdict, duplicate: false, firstScan: false, alert: false, delivered: false, dispatched: Boolean(result.dispatchedAt), parcel: null };
   if (events.some((x) => x._key === rec._key)) return { effects: { ...effects, duplicate: true }, set: null };
 
   const parcels = (result.parcels || []).map((p) => ({ ...p }));
   const parcel = parcels.find((p) => String(p.parcelRef) === String(event.parcelRef))
     || parcels.find((p) => event.parcelId != null && String(p.parcelId) === String(event.parcelId));
   if (parcel) {
-    parcel.status = kind;
+    if (kind) parcel.status = kind;
     parcel.statusText = event.status || undefined;
     if (event.trackingNumber) parcel.trackingNumber = event.trackingNumber;
     if (event.trackingUrl) parcel.trackingUrl = event.trackingUrl;
@@ -129,9 +132,9 @@ export function parcelEventPatch(doc, event, { now = Date.now() } = {}) {
       if (isCommission && doc.deliveryType === 'print' && doc.status !== 'refunded') set.status = 'delivered';
     }
   }
-  if (kind === 'exception' || kind === 'returned_to_sender') {
+  if (verdict.alert) {
     effects.alert = true;
-    set['shipmentResult.state'] = kind;
+    if (kind === 'exception' || kind === 'returned_to_sender') set['shipmentResult.state'] = kind;
   }
   return { effects, set };
 }
@@ -155,7 +158,7 @@ export async function applyParcelEvent(event, deps) {
   const resend = getResend();
   if (effects.alert) {
     const who = { ref, id: doc._id, type: doc._type, name: doc.customerName, email: doc.customerEmail, test: doc.test === true };
-    const sent = await sendEmail(resend, parcelAlertEmail(who, effects.parcel, event, effects.kind));
+    const sent = await sendEmail(resend, parcelAlertEmail(who, effects.parcel, event, effects.kind, effects.verdict));
     if (!sent.ok) log.error(`shipping-event: ${ref} alert email not sent: ${sent.error}`);
   }
 
@@ -181,6 +184,7 @@ export async function applyParcelEvent(event, deps) {
   }
 
   log.log(`shipping-event: ${ref} parcel ${event.parcelRef} ${event.statusCode} ${effects.kind}`
+    + `${effects.alert ? ' ALERT' : ''}${effects.verdict?.review ? ` REVIEW ${effects.verdict.reason}` : ''}`
     + `${effects.duplicate ? ' (repeat)' : ''}${effects.firstScan ? ' first scan' : ''}${effects.delivered ? ' all delivered' : ''}`
     + `${emailed ? ` dispatch email: ${emailed.reason}` : ''}`);
   // A failed email is retried by the service only if we say so.
@@ -191,10 +195,11 @@ export async function applyParcelEvent(event, deps) {
 /* ------------------------------------------------------------------ returns */
 
 export function returnEventPatch(ret, event, { now = Date.now() } = {}) {
-  const kind = classifyStatus(event.statusCode, event.status);
-  const rec = eventRecord(event, kind);
+  const verdict = classifyEvent(event);
+  const kind = verdict.kind;
+  const rec = eventRecord(event, kind ?? verdict.category);
   const events = Array.isArray(ret.events) ? ret.events : [];
-  const effects = { kind, becameReady: false, alert: false };
+  const effects = { kind: kind ?? verdict.category, verdict, becameReady: false, alert: false };
   if (events.some((x) => x._key === rec._key)) return { effects, set: null };
   const iso = new Date(now).toISOString();
   const set = { events: capped([...events, rec]) };
@@ -211,7 +216,7 @@ export function returnEventPatch(ret, event, { now = Date.now() } = {}) {
     else if (s === 'ready_to_collect') { set.status = 'received'; set.receivedAt = iso; }
   }
   if (set.status === 'ready_to_collect') { set.readyToCollectAt = iso; effects.becameReady = true; }
-  if (kind === 'exception' || kind === 'returned_to_sender') effects.alert = true;
+  if (verdict.alert) effects.alert = true;
   return { effects, set };
 }
 
